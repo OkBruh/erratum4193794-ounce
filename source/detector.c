@@ -364,14 +364,11 @@ Result det_calibrate(u64 pressure_lines, u32 variant, u64 region_pages, DetCalib
     u64 w_med = median_u64(w_samples, N);
     u64 s_med = median_u64(s_samples, N);
 
-    // Aim for the TLBI inside svcSetMemoryPermission(Perm_R) to land right at
-    // store_target completion, slightly on the safe side to avoid insta-aborts.
-    u64 lead = s_med / 2u;
-    u64 delay = (w_med > lead) ? (w_med - lead) : 0;
-
+    // Use the full median writer round-trip time as the base delay so high-pressure
+    // combos land right near store_target completion without instant aborts.
     out->writer_ticks = w_med;
     out->svc_ticks = s_med;
-    out->base_ticks = delay;
+    out->base_ticks = w_med;
     return 0;
 }
 
