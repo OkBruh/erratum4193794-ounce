@@ -53,6 +53,7 @@ static void get_combo(size_t index, DetCombo *out) {
     size_t r = index % NUM_REGIONS;
 
     out->rounds = SWEEP_ROUNDS_PER_COMBO;
+    out->base_ticks = 0;
     out->jitter_max = kJitters[j];
     out->pressure_lines = kPressures[p];
     out->drain_iters = SWEEP_DRAIN_ITERS;
@@ -124,7 +125,7 @@ static void log_batch(int idx, const DetCombo *c, const DetBatchResult *r) {
     snprintf(buf, sizeof(buf),
         "{\"type\":\"%s\",\"ts\":%" PRIu64 ",\"comboIndex\":%d,"
         "\"region\":%" PRIu64 ",\"variant\":\"%s\",\"pressure\":%" PRIu64 ","
-        "\"jitter\":%" PRIu64 ",\"drain\":%" PRIu64 ","
+        "\"baseTicks\":%" PRIu64 ",\"jitter\":%" PRIu64 ",\"drain\":%" PRIu64 ","
         "\"rounds\":%" PRIu64 ",\"hits\":%" PRIu64 ",\"misses\":%" PRIu64 ","
         "\"borderline\":%" PRIu64 ",\"anomalies\":%" PRIu64 ",\"stuck\":%" PRIu64 ","
         "\"permErrors\":%" PRIu64 ",\"lastPermRc\":\"0x%08" PRIx32 "\","
@@ -133,7 +134,7 @@ static void log_batch(int idx, const DetCombo *c, const DetBatchResult *r) {
         r->hits > 0 ? "HIT" : "batch",
         (u64)time(NULL), idx,
         c->region_pages, det_variant_name(c->variant), c->pressure_lines,
-        c->jitter_max, c->drain_iters,
+        c->base_ticks, c->jitter_max, c->drain_iters,
         r->done_rounds, r->hits, r->misses,
         r->borderline, r->anomalies, r->stuck,
         r->perm_errors, r->last_perm_rc,
@@ -208,13 +209,13 @@ static void run_combo_chunked(int combo_idx, const DetCombo *combo, PadState *pa
 
     log_batch(combo_idx, combo, &total);
 
-    printf("[%3d/%zu] reg=%2" PRIu64 " %-4s P=%3" PRIu64 " J=%5" PRIu64 " | "
-           "rnd=%" PRIu64 " HIT=%" PRIu64 " miss=%" PRIu64 " bdr=%" PRIu64 " err=%" PRIu64 "\n",
+    printf("[%3d/%zu] reg=%2" PRIu64 " %-4s P=%3" PRIu64 " bt=%3" PRIu64 " J=%5" PRIu64 " | "
+           "rnd=%" PRIu64 " HIT=%" PRIu64 " miss=%" PRIu64 " bdr=%" PRIu64 "\n",
            combo_idx + 1, (size_t)TOTAL_COMBOS,
            combo->region_pages, det_variant_name(combo->variant),
-           combo->pressure_lines, combo->jitter_max,
+           combo->pressure_lines, combo->base_ticks, combo->jitter_max,
            total.done_rounds, total.hits, total.misses,
-           total.borderline, total.perm_errors);
+           total.borderline);
     consoleUpdate(NULL);
 
     if (total.hits > 0) {
@@ -336,6 +337,11 @@ int main(int argc, char **argv) {
 
             DetCombo combo = {0};
             get_combo((size_t)cp.next_index, &combo);
+
+            DetCalibResult calib = {0};
+            if (R_SUCCEEDED(det_calibrate(combo.pressure_lines, combo.variant, combo.region_pages, &calib))) {
+                combo.base_ticks = calib.base_ticks;
+            }
 
             // Persist in_progress BEFORE running so a data abort is detected on next boot.
             cp.in_progress_index = cp.next_index;

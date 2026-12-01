@@ -18,12 +18,19 @@ typedef enum {
 
 typedef struct {
     u64 rounds;
+    u64 base_ticks;
     u64 jitter_max;
     u64 pressure_lines;
     u64 drain_iters;
     u64 region_pages;
     u32 variant;
 } DetCombo;
+
+typedef struct {
+    u64 writer_ticks;
+    u64 svc_ticks;
+    u64 base_ticks;
+} DetCalibResult;
 
 typedef struct {
     u64 done_rounds;
@@ -59,5 +66,6 @@ typedef struct {
 Result det_init(DetSetupInfo *info);
 void det_shutdown(void);
 
+Result det_calibrate(u64 pressure_lines, u32 variant, u64 region_pages, DetCalibResult *out);
 Result det_run_batch(const DetCombo *combo, DetBatchResult *out, volatile bool *cancel_flag);
 const char *det_variant_name(u32 variant);

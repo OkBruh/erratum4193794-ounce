@@ -307,6 +307,74 @@ void det_shutdown(void) {
     g_writer_core = -1;
 }
 
+static u64 median_u64(u64 *arr, size_t n) {
+    for (size_t i = 1; i < n; i++) {
+        u64 key = arr[i];
+        size_t j = i;
+        while (j > 0 && arr[j - 1] > key) {
+            arr[j] = arr[j - 1];
+            j--;
+        }
+        arr[j] = key;
+    }
+    return arr[n / 2];
+}
+
+Result det_calibrate(u64 pressure_lines, u32 variant, u64 region_pages, DetCalibResult *out) {
+    memset(out, 0, sizeof(*out));
+    if (!g_initialized) {
+        return MAKERESULT(Module_Libnx, LibnxError_NotInitialized);
+    }
+    if (pressure_lines > (DET_SCRATCH_WORDS / 16u) ||
+        !region_pages || region_pages > DET_REGION_MAX_PAGES ||
+        variant >= DET_VARIANT_COUNT) {
+        return MAKERESULT(Module_Libnx, LibnxError_BadInput);
+    }
+
+    g_pressure_lines = pressure_lines;
+    g_variant = variant;
+
+    const size_t N = 64;
+    u64 w_samples[64];
+    u64 s_samples[64];
+    u64 base = ldar64(&g_go);
+
+    // Measure dry writer round-trip time (no permission flip).
+    for (size_t i = 0; i < N; i++) {
+        u64 v = ++base;
+        u64 t0 = svcGetSystemTick();
+        stlr64(&g_go, v);
+        while (ldar64(&g_done) != v) {}
+        u64 t1 = svcGetSystemTick();
+        w_samples[i] = t1 - t0;
+    }
+
+    // Measure svcSetMemoryPermission(Perm_R) duration.
+    u64 region_size = region_pages * 0x1000ULL;
+    for (size_t i = 0; i < N; i++) {
+        u64 t0 = svcGetSystemTick();
+        Result rc = svcSetMemoryPermission(g_region, region_size, Perm_R);
+        u64 t1 = svcGetSystemTick();
+        if (R_FAILED(rc)) return rc;
+        rc = svcSetMemoryPermission(g_region, region_size, Perm_Rw);
+        if (R_FAILED(rc)) return rc;
+        s_samples[i] = t1 - t0;
+    }
+
+    u64 w_med = median_u64(w_samples, N);
+    u64 s_med = median_u64(s_samples, N);
+
+    // Aim for the TLBI inside svcSetMemoryPermission(Perm_R) to land right at
+    // store_target completion, slightly on the safe side to avoid insta-aborts.
+    u64 lead = s_med / 2u;
+    u64 delay = (w_med > lead) ? (w_med - lead) : 0;
+
+    out->writer_ticks = w_med;
+    out->svc_ticks = s_med;
+    out->base_ticks = delay;
+    return 0;
+}
+
 Result det_run_batch(const DetCombo *combo, DetBatchResult *out, volatile bool *cancel_flag) {
     memset(out, 0, sizeof(*out));
     if (!g_initialized || !combo) {
@@ -342,6 +410,10 @@ Result det_run_batch(const DetCombo *combo, DetBatchResult *out, volatile bool *
         }
 
         stlr64(&g_go, v);
+        if (combo->base_ticks > 0) {
+            u64 t0 = svcGetSystemTick();
+            while (svcGetSystemTick() - t0 < combo->base_ticks) {}
+        }
         if (combo->jitter_max > 0) {
             spin_cycles(rng_next() % (combo->jitter_max + 1u));
         }
